@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnostic Sugarboard</title>
+<style>
+  :root{
+    --bg:#0b0e12; --card:#141a21; --line:#263340; --ink:#e8eef4; --muted:#8aa0b4;
+    --accent:#36c2a6; --accent-ink:#04110d; --warn:#ffb020; --bad:#ff5a5a; --ok:#36c2a6;
+    --cyan:#2fd0ff; --green:#58e06a;
+  }
+  :root:not([data-theme="light"]){color-scheme:dark;}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+       min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 16px;gap:18px}
+  .wrap{width:100%;max-width:560px;display:flex;flex-direction:column;gap:16px}
+  h1{font-size:22px;letter-spacing:.2px;display:flex;align-items:center;gap:10px}
+  .dot{width:12px;height:12px;border-radius:50%;background:var(--muted);box-shadow:0 0 0 4px rgba(255,255,255,.04)}
+  .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .step{display:flex;gap:12px;align-items:flex-start}
+  .num{flex:0 0 28px;height:28px;border-radius:50%;background:#1e2730;border:1px solid var(--line);
+       display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--muted);font-size:14px}
+  .step.active .num{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+  .step.done .num{background:#1e2730;color:var(--ok);border-color:var(--ok)}
+  .step h3{font-size:16px;margin-bottom:2px}
+  .step p{color:var(--muted);font-size:14px}
+  .step + .step{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+  button{font:inherit;font-weight:700;border:0;border-radius:11px;padding:14px 18px;cursor:pointer;width:100%}
+  .primary{background:var(--accent);color:var(--accent-ink)}
+  .primary:disabled{opacity:.4;cursor:not-allowed}
+  .ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+  .status{font-size:14px;color:var(--muted);text-align:center;min-height:20px}
+  .status.ok{color:var(--ok)} .status.warn{color:var(--warn)} .status.bad{color:var(--bad)}
+  .log{background:#05080b;border:1px solid var(--line);border-radius:11px;padding:12px;height:180px;overflow:auto;
+       font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b9c7d4;white-space:pre-wrap;word-break:break-word}
+  .count{font-variant-numeric:tabular-nums;font-weight:700}
+  .hint{font-size:13px;color:var(--muted)}
+  .kbd{color:var(--cyan)} .kbd2{color:var(--green)}
+  .nope{display:none;background:#2a1618;border:1px solid #5a2a2a;color:#ffd4d4;border-radius:12px;padding:16px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span class="dot" id="dot"></span> Diagnostic Sugarboard</h1>
+
+  <div class="nope" id="nope">
+    ⚠️ Cette page a besoin de <b>Google Chrome</b> (ou Edge) sur ordinateur, et de l'accès au port USB.
+    Ouvre-la dans Chrome, puis recharge.
+  </div>
+
+  <div class="card">
+    <div class="step active" id="s1">
+      <div class="num">1</div>
+      <div>
+        <h3>Brancher &amp; connecter</h3>
+        <p>Branche le Sugarboard en USB, attends le logo, puis clique Connecter. Choisis l'appareil « usbserial » dans la liste.</p>
+      </div>
+    </div>
+    <div class="step" id="s2">
+      <div class="num">2</div>
+      <div>
+        <h3>Reproduire le défaut</h3>
+        <p>Pendant la lecture, clique sur <span class="kbd">APP</span> puis <span class="kbd2">WIFI</span> sur l'appareil, pour provoquer le problème.</p>
+      </div>
+    </div>
+    <div class="step" id="s3">
+      <div class="num">3</div>
+      <div>
+        <h3>Envoyer à l'équipe</h3>
+        <p>Les infos partent automatiquement. Reste en ligne au téléphone.</p>
+      </div>
+    </div>
+  </div>
+
+  <button class="primary" id="btn">Connecter la carte</button>
+  <div class="status" id="status">Prêt. Branche la carte puis clique Connecter.</div>
+
+  <div class="card">
+    <div class="hint" style="margin-bottom:8px">Journal lu sur la carte (<span class="count" id="bytes">0</span> caractères) :</div>
+    <div class="log" id="log"></div>
+  </div>
+</div>
+
+<script>
+const TOPIC = "sugarboard-sav-4dac196f2c026fcb1152";
+const NTFY  = "https://ntfy.sh/" + TOPIC;
+const CAP_MS = 45000;
+
+const $ = id => document.getElementById(id);
+const dot=$("dot"), stt=$("status"), logEl=$("log"), btn=$("btn"), bytesEl=$("bytes");
+let logText="", port=null, reader=null, phase="idle";
+
+function setStatus(msg,cls){ stt.textContent=msg; stt.className="status"+(cls?" "+cls:""); }
+function setDot(cls){ dot.className="dot"+(cls?" "+cls:""); }
+function stepState(id,s){ $(id).className="step"+(s?" "+s:""); }
+function append(t){ logText+=t; logEl.textContent=logText; logEl.scrollTop=logEl.scrollHeight; bytesEl.textContent=logText.length; }
+
+if(!("serial" in navigator)){
+  $("nope").style.display="block"; btn.disabled=true;
+  setStatus("Navigateur non compatible — ouvre dans Chrome.","bad"); setDot("bad");
+}
+
+async function connect(){
+  try{
+    setStatus("Choisis l'appareil USB…");
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate:115200 });
+    stepState("s1","done"); stepState("s2","active"); setDot("ok");
+    btn.textContent="Lecture en cours…"; btn.disabled=true;
+    setStatus("CONNECTÉ — clique APP puis WIFI sur l'appareil MAINTENANT.","ok");
+    phase="reading";
+    readLoop();
+    setTimeout(finish, CAP_MS);
+  }catch(e){
+    setStatus("Connexion annulée ou impossible : "+(e.message||e),"warn"); setDot("warn");
+  }
+}
+
+async function readLoop(){
+  const dec = new TextDecoder();
+  reader = port.readable.getReader();
+  try{
+    while(phase==="reading"){
+      const {value,done} = await reader.read();
+      if(done) break;
+      if(value) append(dec.decode(value,{stream:true}));
+    }
+  }catch(e){ /* lien coupé — on envoie ce qu'on a */ }
+  finally{ try{ reader.releaseLock(); }catch(_){} }
+}
+
+async function finish(){
+  if(phase!=="reading") return;
+  phase="sending";
+  try{ if(reader) await reader.cancel(); }catch(_){}
+  try{ if(port) await port.close(); }catch(_){}
+  stepState("s2","done"); stepState("s3","active");
+  setStatus("Envoi des infos à l'équipe…");
+  const header = "=== Sugarboard SAV (diag web) ===\n"
+               + "date_utc  " + new Date().toISOString() + "\n"
+               + "ua        " + navigator.userAgent + "\n"
+               + "================================\n\n";
+  const body = header + (logText || "(aucune donnée lue — câble de charge ? mauvais port ?)");
+  try{
+    const r = await fetch(NTFY,{ method:"PUT", body,
+      headers:{ "Title":"diag Sugarboard", "Filename":"sugarboard_diag.txt" }});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    stepState("s3","done");
+    setStatus("✅ Envoyé à l'équipe. Reste en ligne.","ok"); setDot("ok");
+    btn.textContent="Terminé ✓";
+  }catch(e){
+    setStatus("⚠️ Envoi auto bloqué. Lis le journal ci-dessous à la personne au téléphone.","warn");
+    setDot("warn"); btn.disabled=false; btn.textContent="Réessayer l'envoi";
+    btn.onclick=retrySend;
+  }
+}
+
+async function retrySend(){
+  setStatus("Nouvel envoi…");
+  try{
+    const r = await fetch(NTFY,{ method:"PUT", body:logText,
+      headers:{ "Title":"diag Sugarboard (retry)", "Filename":"sugarboard_diag.txt" }});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    setStatus("✅ Envoyé.","ok"); btn.textContent="Terminé ✓"; btn.disabled=true;
+  }catch(e){ setStatus("⚠️ Toujours bloqué — lis le journal au téléphone.","warn"); }
+}
+
+btn.addEventListener("click", ()=>{ if(phase==="idle") connect(); });
+</script>
+</body>
+</html>
