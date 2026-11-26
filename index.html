@@ -74,6 +74,14 @@
     </div>
   </div>
 
+  <div class="card" style="display:flex;gap:10px;align-items:center;justify-content:space-between">
+    <span class="hint">Vitesse de lecture <span style="opacity:.7">(si charabia → essaie 74880)</span></span>
+    <select id="baud" style="background:#05080b;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 10px;font:inherit">
+      <option value="115200" selected>115200 (normal)</option>
+      <option value="74880">74880 (boot ESP32)</option>
+      <option value="9600">9600</option>
+    </select>
+  </div>
   <button class="primary" id="btn">Connecter la carte</button>
   <div class="status" id="status">Prêt. Branche la carte puis clique Connecter.</div>
 
@@ -110,7 +118,8 @@ async function connect(){
     const FILTERS=[{usbVendorId:0x1a86},{usbVendorId:0x10c4},{usbVendorId:0x0403},{usbVendorId:0x303a}];
     try{ port = await navigator.serial.requestPort({filters:FILTERS}); }
     catch(_){ port = await navigator.serial.requestPort(); }
-    await port.open({ baudRate:115200 });
+    const baud = parseInt(($("baud")||{}).value || "115200", 10);
+    await port.open({ baudRate: baud });
     stepState("s1","done"); stepState("s2","active"); setDot("ok");
     btn.textContent="Lecture en cours…"; btn.disabled=true;
     setStatus("CONNECTÉ — clique APP puis WIFI sur l'appareil MAINTENANT.","ok");
@@ -145,6 +154,7 @@ async function finish(){
   const header = "=== Sugarboard SAV (diag web) ===\n"
                + "date_utc  " + new Date().toISOString() + "\n"
                + "ua        " + navigator.userAgent + "\n"
+               + "baud      " + (($("baud")||{}).value || "?") + "\n"
                + "================================\n\n";
   const body = header + (logText || "(aucune donnée lue — câble de charge ? mauvais port ?)");
   try{
