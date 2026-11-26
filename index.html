@@ -104,8 +104,12 @@ if(!("serial" in navigator)){
 
 async function connect(){
   try{
-    setStatus("Choisis l'appareil USB…");
-    port = await navigator.serial.requestPort();
+    setStatus("Choisis l'appareil « usbserial » dans la liste…");
+    // Filtre les puces USB-série courantes (CH340 / CP210x / FTDI / ESP32-USB)
+    // pour réduire la liste à la carte. Repli sans filtre si l'utilisateur annule.
+    const FILTERS=[{usbVendorId:0x1a86},{usbVendorId:0x10c4},{usbVendorId:0x0403},{usbVendorId:0x303a}];
+    try{ port = await navigator.serial.requestPort({filters:FILTERS}); }
+    catch(_){ port = await navigator.serial.requestPort(); }
     await port.open({ baudRate:115200 });
     stepState("s1","done"); stepState("s2","active"); setDot("ok");
     btn.textContent="Lecture en cours…"; btn.disabled=true;
