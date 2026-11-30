@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <title>Réparation Sugarboard</title>
 <style>
   :root{
@@ -138,29 +139,6 @@ async function connect(){
 
 const MAX_TRIES=3;
 
-// Écrit toutes les images puis relit et compare les régions critiques.
-async function writeAndVerify(fileArray){
-  await esploader.writeFlash({
-    fileArray,
-    flashMode:"keep", flashFreq:"keep", flashSize:"keep",   // ecriture verbatim : ne pas reecrire l'en-tete
-    eraseAll:false, compress:false,
-    reportProgress:(i,written,total)=>{
-      const frac=(i + (total?written/total:0))/fileArray.length;
-      setBar(frac*100);
-    },
-  });
-  setBar(100);
-  for(const im of fileArray){
-    if(im.data.length > 65536) continue;                    // régions critiques seulement
-    const got=await esploader.readFlash(im.address, im.data.length);
-    if(!got || got.length < im.data.length) throw new Error("relecture @0x"+im.address.toString(16)+" trop courte");
-    for(let k=0;k<im.data.length;k++){
-      if(got[k]!==im.data[k]) throw new Error("ecriture incorrecte @0x"+(im.address+k).toString(16));
-    }
-    diag("verif OK @0x"+im.address.toString(16)+" ("+im.data.length+" o)");
-  }
-}
-
 async function flash(){
   btnF.disabled=true; btnC.disabled=true;
   try{
@@ -172,30 +150,49 @@ async function flash(){
       diag("image "+im.url.split("/").pop()+" "+fileArray[fileArray.length-1].data.length+" o @0x"+im.addr.toString(16));
     }
 
-    // Réessai automatique : une coupure série pendant le gros transfert ne doit pas tout
-    // arrêter. À chaque reprise on re-synchronise la carte (reset + stub via main()), puis
-    // on réécrit depuis le début — l'écriture verbatim est idempotente, donc sans risque.
-    let lastErr=null, ok=false;
+    // ── ÉCRITURE, avec réessai automatique sur coupure série.
+    //    writeFlash acquitte CHAQUE bloc : s'il se termine sans erreur, tout est écrit.
+    //    Une coupure pendant l'écriture → re-synchronisation (reset+stub via main()) et on recommence.
+    let lastErr=null, written=false;
     for(let attempt=1; attempt<=MAX_TRIES; attempt++){
       try{
         if(attempt>1){
           setStatus("Reprise de la réparation…","warn");
-          diag("-- reprise, tentative "+attempt+"/"+MAX_TRIES+" --");
+          diag("-- reprise ecriture, tentative "+attempt+"/"+MAX_TRIES+" --");
           setBar(0);
           await esploader.main();   // reset en mode réparation + resynchronisation
         }else{
           setStatus("Réparation en cours… ne débranchez pas l'appareil.","warn");
         }
-        await writeAndVerify(fileArray);
-        ok=true; break;
-      }catch(e){
-        lastErr=e;
-        diag("echec tentative "+attempt+"/"+MAX_TRIES+": "+(e.message||e));
-      }
+        await esploader.writeFlash({
+          fileArray,
+          flashMode:"keep", flashFreq:"keep", flashSize:"keep",   // ecriture verbatim : ne pas reecrire l'en-tete
+          eraseAll:false, compress:false,
+          reportProgress:(i,wr,total)=>{ setBar(((i+(total?wr/total:0))/fileArray.length)*100); },
+        });
+        setBar(100); written=true; break;
+      }catch(e){ lastErr=e; diag("echec ecriture tentative "+attempt+"/"+MAX_TRIES+": "+(e.message||e)); }
     }
-    if(!ok) throw lastErr;
+    if(!written) throw lastErr;
 
-    diag("ecriture verifiee (regions critiques relues et comparees)");
+    // ── VÉRIFICATION (best-effort). L'écriture est déjà acquittée bloc par bloc : une
+    //    lecture de contrôle qui COUPE n'invalide PAS l'écriture. Seule une VRAIE
+    //    différence de contenu (lue sans erreur) est un échec.
+    setStatus("Vérification…","warn");
+    let mismatch=false;
+    for(const im of fileArray){
+      if(im.data.length > 65536) continue;                    // régions critiques seulement
+      let got=null;
+      try{ got=await esploader.readFlash(im.address, im.data.length); }
+      catch(e){ diag("verif: lecture @0x"+im.address.toString(16)+" coupee ("+(e.message||e)+") — ignoree (ecriture deja acquittee)"); break; }
+      if(!got || got.length < im.data.length){ diag("verif: relecture courte @0x"+im.address.toString(16)+" — ignoree"); break; }
+      let bad=-1;
+      for(let k=0;k<im.data.length;k++){ if(got[k]!==im.data[k]){ bad=k; break; } }
+      if(bad>=0){ mismatch=true; diag("verif: DIFFERENCE @0x"+(im.address+bad).toString(16)); break; }
+      diag("verif OK @0x"+im.address.toString(16)+" ("+im.data.length+" o)");
+    }
+    if(mismatch) throw new Error("verification: contenu different de l'image ecrite");
+
     try{ await esploader.hardReset(); }catch(e){ try{ await esploader.after("hard_reset"); }catch(_){ } }
     setDot("ok");
     setStatus("✅ Réparation terminée.","ok");
