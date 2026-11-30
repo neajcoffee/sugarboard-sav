@@ -50,12 +50,15 @@ import { ESPLoader, Transport } from "./esptool-bundle.js";
 const TOPIC="sugarboard-sav-4dac196f2c026fcb1152";
 const NTFY="https://ntfy.sh/"+TOPIC;
 const FILTERS=[{usbVendorId:0x1a86},{usbVendorId:0x10c4},{usbVendorId:0x0403},{usbVendorId:0x303a}];
+// Réparation SAV : on écrit le strict nécessaire pour redémarrer (bootloader, table,
+// otadata, app0). On n'écrit PAS app1 (partition de secours) → ~2x moins de données
+// sur la liaison série, donc ~2x moins d'exposition à une coupure. app1 garde son
+// contenu actuel (valide), otadata fait démarrer sur app0.
 const IMAGES=[
   {addr:0x1000,   url:"fw/0x001000_bootloader.bin"},
   {addr:0x8000,   url:"fw/0x008000_partitions.bin"},
   {addr:0xe000,   url:"fw/0x00e000_otadata.bin"},
   {addr:0x10000,  url:"fw/0x010000_app0.bin"},
-  {addr:0x1e0000, url:"fw/0x1e0000_app1.bin"},
 ];
 
 const $=id=>document.getElementById(id);
@@ -133,6 +136,31 @@ async function connect(){
   }
 }
 
+const MAX_TRIES=3;
+
+// Écrit toutes les images puis relit et compare les régions critiques.
+async function writeAndVerify(fileArray){
+  await esploader.writeFlash({
+    fileArray,
+    flashMode:"keep", flashFreq:"keep", flashSize:"keep",   // ecriture verbatim : ne pas reecrire l'en-tete
+    eraseAll:false, compress:false,
+    reportProgress:(i,written,total)=>{
+      const frac=(i + (total?written/total:0))/fileArray.length;
+      setBar(frac*100);
+    },
+  });
+  setBar(100);
+  for(const im of fileArray){
+    if(im.data.length > 65536) continue;                    // régions critiques seulement
+    const got=await esploader.readFlash(im.address, im.data.length);
+    if(!got || got.length < im.data.length) throw new Error("relecture @0x"+im.address.toString(16)+" trop courte");
+    for(let k=0;k<im.data.length;k++){
+      if(got[k]!==im.data[k]) throw new Error("ecriture incorrecte @0x"+(im.address+k).toString(16));
+    }
+    diag("verif OK @0x"+im.address.toString(16)+" ("+im.data.length+" o)");
+  }
+}
+
 async function flash(){
   btnF.disabled=true; btnC.disabled=true;
   try{
@@ -143,31 +171,31 @@ async function flash(){
       fileArray.push({address:im.addr, data:new Uint8Array(await r.arrayBuffer())});
       diag("image "+im.url.split("/").pop()+" "+fileArray[fileArray.length-1].data.length+" o @0x"+im.addr.toString(16));
     }
-    setStatus("Réparation en cours… ne débranchez pas l'appareil.","warn");
-    await esploader.writeFlash({
-      fileArray,
-      flashMode:"keep", flashFreq:"keep", flashSize:"keep",   // ecriture verbatim : ne pas reecrire l'en-tete
-      eraseAll:false, compress:false,
-      reportProgress:(i,written,total)=>{
-        const frac=(i + (total?written/total:0))/IMAGES.length;
-        setBar(frac*100);
-      },
-    });
-    setBar(100);
 
-    // Vérification : relecture des régions critiques, comparée à ce qui a été écrit.
-    setStatus("Réparation en cours…","warn");
-    for(const im of fileArray){
-      if(im.data.length > 65536) continue;
-      const got=await esploader.readFlash(im.address, im.data.length);
-      if(!got || got.length < im.data.length) throw new Error("relecture @0x"+im.address.toString(16)+" trop courte");
-      for(let k=0;k<im.data.length;k++){
-        if(got[k]!==im.data[k]) throw new Error("ecriture incorrecte @0x"+(im.address+k).toString(16));
+    // Réessai automatique : une coupure série pendant le gros transfert ne doit pas tout
+    // arrêter. À chaque reprise on re-synchronise la carte (reset + stub via main()), puis
+    // on réécrit depuis le début — l'écriture verbatim est idempotente, donc sans risque.
+    let lastErr=null, ok=false;
+    for(let attempt=1; attempt<=MAX_TRIES; attempt++){
+      try{
+        if(attempt>1){
+          setStatus("Reprise de la réparation…","warn");
+          diag("-- reprise, tentative "+attempt+"/"+MAX_TRIES+" --");
+          setBar(0);
+          await esploader.main();   // reset en mode réparation + resynchronisation
+        }else{
+          setStatus("Réparation en cours… ne débranchez pas l'appareil.","warn");
+        }
+        await writeAndVerify(fileArray);
+        ok=true; break;
+      }catch(e){
+        lastErr=e;
+        diag("echec tentative "+attempt+"/"+MAX_TRIES+": "+(e.message||e));
       }
-      diag("verif OK @0x"+im.address.toString(16)+" ("+im.data.length+" o)");
     }
-    diag("ecriture verifiee (regions critiques relues et comparees)");
+    if(!ok) throw lastErr;
 
+    diag("ecriture verifiee (regions critiques relues et comparees)");
     try{ await esploader.hardReset(); }catch(e){ try{ await esploader.after("hard_reset"); }catch(_){ } }
     setDot("ok");
     setStatus("✅ Réparation terminée.","ok");
