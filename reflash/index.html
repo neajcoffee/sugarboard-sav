@@ -12,51 +12,35 @@
   :root:not([data-theme="light"]){color-scheme:dark;}
   *{box-sizing:border-box;margin:0;padding:0}
   body{background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-       min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 16px;gap:16px}
-  .wrap{width:100%;max-width:560px;display:flex;flex-direction:column;gap:14px}
+       min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 16px;gap:18px}
+  .wrap{width:100%;max-width:460px;display:flex;flex-direction:column;gap:16px}
   h1{font-size:22px;display:flex;align-items:center;gap:10px}
-  .dot{width:12px;height:12px;border-radius:50%;background:var(--muted);box-shadow:0 0 0 4px rgba(255,255,255,.04)}
+  .dot{width:12px;height:12px;border-radius:50%;background:var(--muted);box-shadow:0 0 0 4px rgba(255,255,255,.04);flex:0 0 auto}
   .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
-  .warn-box{background:#2a2112;border:1px solid #6a5020;color:#ffe3ad;border-radius:12px;padding:14px;font-size:14px}
-  button{font:inherit;font-weight:700;border:0;border-radius:11px;padding:14px 18px;cursor:pointer;width:100%}
+  button{font:inherit;font-weight:700;border:0;border-radius:11px;padding:15px 18px;cursor:pointer;width:100%}
   .primary{background:var(--accent);color:var(--accent-ink)}
   .danger{background:var(--warn);color:#2a1d02}
   button:disabled{opacity:.4;cursor:not-allowed}
-  .status{font-size:14px;color:var(--muted);text-align:center;min-height:20px}
+  .status{font-size:15px;color:var(--muted);text-align:center;min-height:22px}
   .status.ok{color:var(--ok)} .status.warn{color:var(--warn)} .status.bad{color:var(--bad)}
   .bar{height:12px;background:#05080b;border:1px solid var(--line);border-radius:7px;overflow:hidden}
   .bar > i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
-  .log{background:#05080b;border:1px solid var(--line);border-radius:11px;padding:12px;height:160px;overflow:auto;
-       font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b9c7d4;white-space:pre-wrap;word-break:break-word}
-  .mac{font:13px ui-monospace,Menlo,monospace;color:var(--accent)}
   .nope{display:none;background:#2a1618;border:1px solid #5a2a2a;color:#ffd4d4;border-radius:12px;padding:16px;font-size:14px}
-  .hint{font-size:13px;color:var(--muted)}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1><span class="dot" id="dot"></span> Réparation Sugarboard</h1>
 
-  <div class="nope" id="nope">⚠️ Ouvre cette page dans <b>Google Chrome</b> (ou Edge) sur ordinateur.</div>
+  <div class="nope" id="nope">Ouvrez cette page dans <b>Google Chrome</b> sur ordinateur.</div>
 
-  <div class="warn-box">
-    À utiliser <b>uniquement</b> sur demande de la personne au téléphone. Réinstalle le firmware (≈ 1 min).
-    <b>Ne débranche pas</b> pendant l'opération.
-  </div>
-
-  <button class="primary" id="btnConnect">1 · Connecter la carte</button>
-  <div class="card" id="infoCard" style="display:none">
-    <div class="hint">Carte détectée :</div>
-    <div class="mac" id="mac">—</div>
-    <div class="status" id="gate" style="text-align:left;margin-top:6px"></div>
-  </div>
-  <button class="danger" id="btnFlash" disabled>2 · Réparer maintenant</button>
+  <button class="primary" id="btnConnect">1 · Connecter l'appareil</button>
+  <button class="danger" id="btnFlash" disabled>2 · Réparer</button>
 
   <div class="card">
-    <div class="status" id="status">Branche la carte, puis clique Connecter.</div>
-    <div class="bar" style="margin:10px 0"><i id="barFill"></i></div>
-    <div class="log" id="log"></div>
+    <div class="status" id="status">Branchez l'appareil en USB, puis cliquez sur Connecter.</div>
+    <div class="bar" style="margin:12px 0 0"><i id="barFill"></i></div>
   </div>
 </div>
 
@@ -66,7 +50,6 @@ import { ESPLoader, Transport } from "./esptool-bundle.js";
 const TOPIC="sugarboard-sav-4dac196f2c026fcb1152";
 const NTFY="https://ntfy.sh/"+TOPIC;
 const FILTERS=[{usbVendorId:0x1a86},{usbVendorId:0x10c4},{usbVendorId:0x0403},{usbVendorId:0x303a}];
-// Images PRÉ-CHIFFRÉES (mêmes que le provisioning). Offsets du manifeste.
 const IMAGES=[
   {addr:0x1000,   url:"fw/0x001000_bootloader.bin"},
   {addr:0x8000,   url:"fw/0x008000_partitions.bin"},
@@ -76,20 +59,23 @@ const IMAGES=[
 ];
 
 const $=id=>document.getElementById(id);
-const dot=$("dot"), stt=$("status"), logEl=$("log"), bar=$("barFill");
+const dot=$("dot"), stt=$("status"), bar=$("barFill");
 const btnC=$("btnConnect"), btnF=$("btnFlash");
-let esploader=null, transport=null, mac="", logText="";
+let esploader=null, transport=null, mac="", diagText="";
 
+// Affichage client : volontairement minimal.
 function setStatus(m,c){ stt.textContent=m; stt.className="status"+(c?" "+c:""); }
 function setDot(c){ dot.className="dot"+(c?" "+c:""); }
-function log(t){ logText+=t+"\n"; logEl.textContent=logText; logEl.scrollTop=logEl.scrollHeight; }
 function setBar(p){ bar.style.width=Math.max(0,Math.min(100,p))+"%"; }
+// Journal technique INTERNE : jamais affiché, envoyé uniquement au support (ntfy).
+function diag(t){ diagText+=t+"\n"; }
 
 if(!("serial" in navigator)){
   $("nope").style.display="block"; btnC.disabled=true;
-  setStatus("Navigateur non compatible — ouvre dans Chrome.","bad"); setDot("bad");
+  setStatus("Navigateur non compatible. Ouvrez cette page dans Google Chrome.","bad"); setDot("bad");
 }
 
+// Envoi du compte-rendu technique au support (silencieux côté client).
 async function report(title, extra){
   try{
     const body="=== Sugarboard SAV (reflash web) ===\n"
@@ -97,84 +83,99 @@ async function report(title, extra){
       +"mac       "+(mac||"?")+"\n"
       +"resultat  "+title+"\n"
       +(extra?("detail    "+extra+"\n"):"")
-      +"==========\n\n"+logText;
+      +"==========\n\n"+diagText;
     await fetch(NTFY,{method:"PUT",body,headers:{"Title":"reflash "+title+" "+(mac||""),"Filename":"sugarboard_reflash.txt"}});
-  }catch(e){ log("(envoi ntfy échoué: "+(e.message||e)+")"); }
+  }catch(e){ diag("(envoi support échoué: "+(e.message||e)+")"); }
 }
 
 async function connect(){
   btnC.disabled=true;
   try{
-    setStatus("Choisis l'appareil « usbserial »…");
+    setStatus("Sélectionnez l'appareil dans la liste…");
     let port; try{ port=await navigator.serial.requestPort({filters:FILTERS}); }
     catch(_){ port=await navigator.serial.requestPort(); }
     transport=new Transport(port,true);
     esploader=new ESPLoader({transport,baudrate:115200,
-      terminal:{clean(){},writeLine(d){log(d)},write(d){log(String(d).replace(/\r/g,""))}}});
-    setStatus("Connexion à la carte…");
+      terminal:{clean(){},writeLine(d){diag(d)},write(d){diag(String(d).replace(/\r/g,""))}}});
+    setStatus("Connexion en cours…");
     const chip=await esploader.main();
-    log("Puce: "+chip);
+    diag("Puce: "+chip);
     try{ mac=await esploader.chip.readMac(esploader); }catch(e){ mac=""; }
-    $("infoCard").style.display="block"; $("mac").textContent=mac||"(MAC illisible)";
+    diag("MAC: "+(mac||"illisible"));
 
-    // ── Garde de sûreté : écrire des images chiffrées UNIQUEMENT sur une carte chiffrée.
-    // Lit 16 octets à 0x1000. Un bootloader EN CLAIR commence par 0xE9 → refus.
-    let gateOk=true, b0=null;
+    // Garde de sûreté (FAIL-CLOSED) : ne réparer QUE si l'appareil est confirmé éligible.
+    // Détail technique gardé pour le support, pas montré au client.
+    let gateOk=false, b0=null, gateReason="";
     try{
       const head=await esploader.readFlash(0x1000,16);
-      b0=head && head.length ? head[0] : null;
-      if(b0===0xE9) gateOk=false;
-      log("Octet @0x1000 = 0x"+(b0===null?"??":b0.toString(16).padStart(2,"0")));
-    }catch(e){ log("(lecture 0x1000 impossible: "+(e.message||e)+" — garde best-effort)"); }
+      b0=(head && head.length) ? head[0] : null;
+      if(b0===null)       gateReason="lecture vide";
+      else if(b0===0xE9)  gateReason="octet@0x1000=0xE9 (non chiffre)";
+      else                gateOk=true;
+      diag("octet@0x1000 = 0x"+(b0===null?"??":b0.toString(16).padStart(2,"0")));
+    }catch(e){ gateReason="lecture 0x1000 impossible ("+(e.message||e)+")"; diag(gateReason); }
 
     if(!gateOk){
-      $("gate").textContent="⛔ Carte NON chiffrée (bootloader en clair). Réparation refusée — rien ne sera écrit.";
-      $("gate").className="status bad"; setDot("bad");
-      setStatus("Refusé : ce n'est pas une carte à réparer ici.","bad");
-      await report("REFUS gate","octet@0x1000=0xe9");
+      setDot("bad");
+      setStatus("Cet appareil n'est pas éligible à cette réparation. Contactez le support.","bad");
+      await report("REFUS gate", gateReason);
       return;
     }
-    $("gate").textContent="✅ Carte reconnue (chiffrée). MAC ci-dessus — confirme avec la personne au téléphone.";
-    $("gate").className="status ok"; setDot("ok");
-    setStatus("Prête. Au signal de la personne au téléphone, clique « Réparer maintenant ».","ok");
+    setDot("ok");
+    setStatus("Appareil reconnu. Cliquez sur Réparer.","ok");
     btnF.disabled=false;
   }catch(e){
-    setStatus("Connexion impossible : "+(e.message||e),"warn"); setDot("warn");
+    setDot("warn");
+    setStatus("Connexion impossible. Débranchez puis rebranchez l'appareil, et réessayez.","warn");
+    diag("ERREUR connexion: "+(e.stack||e.message||e));
+    await report("ECHEC connexion", (e.message||String(e)));
     btnC.disabled=false;
   }
 }
 
 async function flash(){
-  btnF.disabled=true;
+  btnF.disabled=true; btnC.disabled=true;
   try{
-    setStatus("Chargement des images…");
+    setStatus("Préparation…","warn");
     const fileArray=[];
     for(const im of IMAGES){
       const r=await fetch(im.url); if(!r.ok) throw new Error("image "+im.url+" HTTP "+r.status);
       fileArray.push({address:im.addr, data:new Uint8Array(await r.arrayBuffer())});
-      log("image "+im.url.split("/").pop()+" "+fileArray[fileArray.length-1].data.length+" o @0x"+im.addr.toString(16));
+      diag("image "+im.url.split("/").pop()+" "+fileArray[fileArray.length-1].data.length+" o @0x"+im.addr.toString(16));
     }
-    setStatus("Écriture du firmware… NE DÉBRANCHE PAS.","warn");
+    setStatus("Réparation en cours… ne débranchez pas l'appareil.","warn");
     await esploader.writeFlash({
       fileArray,
-      flashMode:"keep", flashFreq:"keep", flashSize:"keep",   // ne pas réécrire l'en-tête (chiffré)
-      eraseAll:false, compress:false,                          // écriture verbatim
+      flashMode:"keep", flashFreq:"keep", flashSize:"keep",   // ecriture verbatim : ne pas reecrire l'en-tete
+      eraseAll:false, compress:false,
       reportProgress:(i,written,total)=>{
         const frac=(i + (total?written/total:0))/IMAGES.length;
         setBar(frac*100);
       },
     });
     setBar(100);
-    setStatus("Vérification OK. Redémarrage de la carte…","ok");
-    log("Écriture terminée (MD5 vérifié par esptool-js).");
+
+    // Vérification : relecture des régions critiques, comparée à ce qui a été écrit.
+    setStatus("Réparation en cours…","warn");
+    for(const im of fileArray){
+      if(im.data.length > 65536) continue;
+      const got=await esploader.readFlash(im.address, im.data.length);
+      if(!got || got.length < im.data.length) throw new Error("relecture @0x"+im.address.toString(16)+" trop courte");
+      for(let k=0;k<im.data.length;k++){
+        if(got[k]!==im.data[k]) throw new Error("ecriture incorrecte @0x"+(im.address+k).toString(16));
+      }
+      diag("verif OK @0x"+im.address.toString(16)+" ("+im.data.length+" o)");
+    }
+    diag("ecriture verifiee (regions critiques relues et comparees)");
+
     try{ await esploader.hardReset(); }catch(e){ try{ await esploader.after("hard_reset"); }catch(_){ } }
     setDot("ok");
-    setStatus("✅ Réparé. Regarde l'écran : logo puis configuration (←APP / WIFI→). Dis-le à la personne au téléphone.","ok");
+    setStatus("✅ Réparation terminée.","ok");
     await report("OK");
   }catch(e){
     setDot("bad");
-    setStatus("❌ Échec : "+(e.message||e)+". NE renvoie PAS la carte sans nous. Débranche, rebranche, réessaie.","bad");
-    log("ERREUR: "+(e.stack||e.message||e));
+    setStatus("La réparation n'a pas abouti. Contactez le support.","bad");
+    diag("ERREUR: "+(e.stack||e.message||e));
     await report("ECHEC", (e.message||String(e)));
   }finally{
     try{ await transport.disconnect(); }catch(_){}
