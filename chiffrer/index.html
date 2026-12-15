@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<title>Mise à niveau Sugarboard</title>
+<style>
+  :root{
+    --bg:#0b0e12; --card:#141a21; --line:#263340; --ink:#e8eef4; --muted:#8aa0b4;
+    --accent:#36c2a6; --accent-ink:#04110d; --warn:#ffb020; --bad:#ff5a5a; --ok:#36c2a6;
+  }
+  :root:not([data-theme="light"]){color-scheme:dark;}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+       min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 16px;gap:18px}
+  .wrap{width:100%;max-width:480px;display:flex;flex-direction:column;gap:16px}
+  h1{font-size:22px;display:flex;align-items:center;gap:10px}
+  .dot{width:12px;height:12px;border-radius:50%;background:var(--muted);box-shadow:0 0 0 4px rgba(255,255,255,.04);flex:0 0 auto}
+  .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+  button{font:inherit;font-weight:700;border:0;border-radius:11px;padding:15px 18px;cursor:pointer;width:100%}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .primary{background:var(--accent);color:var(--accent-ink)}
+  .danger{background:var(--warn);color:#2a1d02}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  .status{font-size:15px;color:var(--muted);text-align:center;min-height:22px}
+  .status.ok{color:var(--ok)} .status.warn{color:var(--warn)} .status.bad{color:var(--bad)}
+  .bar{height:12px;background:#05080b;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  .bar > i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+  .nope{display:none;background:#2a1618;border:1px solid #5a2a2a;color:#ffd4d4;border-radius:12px;padding:16px;font-size:14px}
+  ol.steps{list-style:none;display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted)}
+  ol.steps li{display:flex;gap:10px;align-items:center}
+  ol.steps li::before{content:"";width:10px;height:10px;border-radius:50%;border:2px solid var(--line);flex:0 0 auto}
+  ol.steps li.cur{color:var(--ink)} ol.steps li.cur::before{border-color:var(--warn);background:var(--warn)}
+  ol.steps li.done{color:var(--ok)} ol.steps li.done::before{border-color:var(--ok);background:var(--ok)}
+  .mac{font:600 20px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;text-align:center;color:var(--ink)}
+  .hint{font-size:13px;color:var(--muted);text-align:center}
+  #wifi{display:none;flex-direction:column;gap:10px}
+  input{font:inherit;background:#05080b;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:12px;width:100%}
+  label{font-size:13px;color:var(--muted)}
+  .warnbox{display:none;border:1px solid #6b4a00;background:#2a1f05;color:#ffe2a6;border-radius:12px;padding:14px;font-size:14px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span class="dot" id="dot"></span> Mise à niveau Sugarboard</h1>
+
+  <div class="nope" id="nope">Ouvrez cette page dans <b>Google Chrome</b> sur ordinateur.</div>
+
+  <button class="primary" id="btnConnect">1 · Connecter l'appareil</button>
+  <button class="danger" id="btnGo" disabled>2 · Lancer la mise à niveau</button>
+
+  <div class="warnbox" id="warnbox">Ne débranchez pas l'appareil et ne fermez pas cette page.<br>L'écran de l'appareil reste éteint pendant l'opération : c'est normal.</div>
+
+  <div class="card">
+    <div class="status" id="status">Branchez l'appareil en USB, puis cliquez sur Connecter.</div>
+    <div class="bar" style="margin:12px 0 0"><i id="barFill"></i></div>
+  </div>
+
+  <div class="card" id="macCard" style="display:none">
+    <div class="hint">Numéro de l'appareil, à lire au support</div>
+    <div class="mac" id="macTxt"></div>
+  </div>
+
+  <div class="card" id="wifi">
+    <div class="status warn">L'appareil a besoin de votre Wi-Fi pour terminer.</div>
+    <label for="ssid">Nom du réseau Wi-Fi</label><input id="ssid" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="psk">Mot de passe Wi-Fi</label><input id="psk" type="password" autocomplete="off">
+    <button class="primary" id="btnWifi">Envoyer à l'appareil</button>
+  </div>
+
+  <div class="card">
+    <ol class="steps">
+      <li id="s1">Installation du programme de mise à niveau</li>
+      <li id="s2">Protection de l'appareil</li>
+      <li id="s3">Verrouillage</li>
+      <li id="s4">Préparation de la mise à jour par le support</li>
+      <li id="s5">Téléchargement de la mise à jour</li>
+    </ol>
+  </div>
+</div>
+
+<script type="module">
+import { ESPLoader, Transport } from "../reflash/esptool-bundle.js";
+
+const TOPIC="sugarboard-sav-4dac196f2c026fcb1152";
+const NTFY="https://ntfy.sh/"+TOPIC;
+const FILTERS=[{usbVendorId:0x1a86},{usbVendorId:0x10c4},{usbVendorId:0x0403},{usbVendorId:0x303a}];
+const PONT_URL="fw/pont.bin";
+const PONT_SHA256="f92351f701a781c71296652da48dacf5f7f2379472ac72132144196a911c153d";          // rempli a la publication
+const ADR_APP0=0x10000, ADR_OTADATA=0xe000, LEN_OTADATA=0x2000;
+const EFUSE_RDATA0=0x3ff5a000;                // FLASH_CRYPT_CNT : bits 20..26
+
+const $=id=>document.getElementById(id);
+const dot=$("dot"), stt=$("status"), bar=$("barFill");
+const btnC=$("btnConnect"), btnG=$("btnGo");
+let port=null, esploader=null, transport=null, mac="", diagText="";
+let writer=null, enCours=false, fini=false, demandeEnvoyee="";
+
+function setStatus(m,c){ stt.textContent=m; stt.className="status"+(c?" "+c:""); }
+function setDot(c){ dot.className="dot"+(c?" "+c:""); }
+function setBar(p){ bar.style.width=Math.max(0,Math.min(100,p))+"%"; }
+function diag(t){ diagText+=t+"\n"; if(diagText.length>60000) diagText=diagText.slice(-50000); }
+function etape(n){ for(let i=1;i<=5;i++){ const e=$("s"+i); e.className = i<n?"done":(i===n?"cur":""); } }
+function toutFait(){ for(let i=1;i<=5;i++) $("s"+i).className="done"; }
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+
+if(!("serial" in navigator)){
+  $("nope").style.display="block"; btnC.disabled=true;
+  setStatus("Navigateur non compatible. Ouvrez cette page dans Google Chrome.","bad"); setDot("bad");
+}
+window.addEventListener("beforeunload",e=>{ if(enCours && !fini){ e.preventDefault(); e.returnValue=""; } });
+
+async function ntfy(title, body){
+  try{ await fetch(NTFY,{method:"PUT",body,headers:{"Title":title}}); }
+  catch(e){ diag("(envoi support echoue: "+(e.message||e)+")"); }
+}
+async function report(title, extra){
+  const body="=== Sugarboard SAV (mise a niveau) ===\n"
+    +"date_utc  "+new Date().toISOString()+"\n"
+    +"mac       "+(mac||"?")+"\n"
+    +"resultat  "+title+"\n"
+    +(extra?("detail    "+extra+"\n"):"")
+    +"==========\n\n"+diagText;
+  try{ await fetch(NTFY,{method:"PUT",body,headers:{"Title":"pont "+title+" "+(mac||""),"Filename":"sugarboard_pont.txt"}}); }
+  catch(e){ diag("(envoi support echoue: "+(e.message||e)+")"); }
+}
+
+function hex(u8){ return Array.from(u8).map(b=>b.toString(16).padStart(2,"0")).join(""); }
+function versOctets(x){
+  if(x instanceof Uint8Array) return x;
+  const s=String(x), u=new Uint8Array(s.length);
+  for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i)&0xff;
+  return u;
+}
+
+// Table de partitions : app0 a 0x10000, app1 present, otadata a 0xE000. Sinon on
+// n'ecrit rien — on ne sait pas ou atterrirait le programme.
+function tableConforme(t){
+  let app0=false, app1=false, ota=false;
+  for(let o=0;o+32<=t.length;o+=32){
+    if(t[o]!==0xAA||t[o+1]!==0x50) break;
+    const type=t[o+2], sub=t[o+3];
+    const off=(t[o+4]|(t[o+5]<<8)|(t[o+6]<<16)|(t[o+7]<<24))>>>0;
+    const size=(t[o+8]|(t[o+9]<<8)|(t[o+10]<<16)|(t[o+11]<<24))>>>0;
+    if(type===0&&sub===0x10&&off===ADR_APP0&&size>=0x1D0000) app0=true;
+    if(type===0&&sub===0x11&&size>=0x1D0000) app1=true;
+    if(type===1&&sub===0x00&&off===ADR_OTADATA&&size===LEN_OTADATA) ota=true;
+  }
+  return app0&&app1&&ota;
+}
+
+let dejaProtege=false;
+
+async function connect(){
+  btnC.disabled=true;
+  try{
+    setStatus("Sélectionnez l'appareil dans la liste…");
+    try{ port=await navigator.serial.requestPort({filters:FILTERS}); }
+    catch(_){ port=await navigator.serial.requestPort(); }
+    transport=new Transport(port,true);
+    esploader=new ESPLoader({transport,baudrate:115200,
+      terminal:{clean(){},writeLine(d){diag(d)},write(d){diag(String(d).replace(/\r/g,""))}}});
+    setStatus("Connexion en cours…");
+    const chip=await esploader.main();
+    diag("Puce: "+chip);
+    try{ mac=await esploader.chip.readMac(esploader); }catch(e){ mac=""; }
+    diag("MAC: "+(mac||"illisible"));
+    if(mac){ $("macTxt").textContent=mac.toUpperCase(); $("macCard").style.display="block"; }
+    if(esploader.chip.CHIP_NAME!=="ESP32") throw new Error("puce inattendue: "+esploader.chip.CHIP_NAME);
+
+    const rd0=await esploader.readReg(EFUSE_RDATA0);
+    const cnt=(rd0>>>20)&0x7f;
+    const b0=versOctets(await esploader.readFlash(0x1000,16))[0];
+    diag("FLASH_CRYPT_CNT=0x"+cnt.toString(16)+" octet@0x1000=0x"+b0.toString(16));
+
+    if(cnt!==0 || b0!==0xE9){
+      // Deja protege (ou en cours) : rien a ecrire par USB. On passe en ecoute —
+      // l'appareil reprend seul la ou il en etait.
+      dejaProtege=true;
+      setDot("ok");
+      setStatus("Appareil déjà protégé. Cliquez sur Lancer pour terminer la mise à jour.","ok");
+      btnG.textContent="2 · Terminer la mise à jour";
+      btnG.disabled=false;
+      return;
+    }
+    const table=versOctets(await esploader.readFlash(0x8000,0xC00));
+    if(!tableConforme(table)){
+      setDot("bad");
+      setStatus("Cet appareil ne peut pas être mis à niveau à distance. Contactez le support.","bad");
+      await report("REFUS table", "table de partitions inattendue: "+hex(table.slice(0,160)));
+      return;
+    }
+    setDot("ok");
+    setStatus("Appareil reconnu. Cliquez sur Lancer la mise à niveau.","ok");
+    btnG.disabled=false;
+  }catch(e){
+    setDot("warn");
+    setStatus("Connexion impossible. Débranchez puis rebranchez l'appareil, et réessayez.","warn");
+    diag("ERREUR connexion: "+(e.stack||e.message||e));
+    await report("ECHEC connexion", (e.message||String(e)));
+    btnC.disabled=false;
+  }
+}
+
+async function go(){
+  btnG.disabled=true; btnC.disabled=true; enCours=true;
+  $("warnbox").style.display="block";
+  try{
+    if(!dejaProtege){
+      etape(1);
+      setStatus("Préparation…","warn");
+      const r=await fetch(PONT_URL+"?v="+PONT_SHA256.slice(0,12),{cache:"no-store"});
+      if(!r.ok) throw new Error("programme introuvable HTTP "+r.status);
+      const pont=new Uint8Array(await r.arrayBuffer());
+      const h=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",pont)));
+      diag("pont "+pont.length+" o sha256="+h);
+      if(h!==PONT_SHA256) throw new Error("programme altere (empreinte "+h.slice(0,16)+")");
+      if(pont[0]!==0xE9) throw new Error("programme invalide");
+      const ff=new Uint8Array(LEN_OTADATA).fill(0xff);
+
+      let ecrit=false, derniere=null;
+      for(let essai=1; essai<=3 && !ecrit; essai++){
+        try{
+          if(essai>1){ setStatus("Reprise de l'installation…","warn"); setBar(0); await esploader.main(); }
+          else setStatus("Installation en cours… ne débranchez pas l'appareil.","warn");
+          // L'index de demarrage EN DERNIER : tant qu'il n'est pas efface, une
+          // coupure laisse l'appareil demarrer sur son programme actuel.
+          await esploader.writeFlash({
+            fileArray:[{address:ADR_APP0,data:pont},{address:ADR_OTADATA,data:ff}],
+            flashMode:"keep", flashFreq:"keep", flashSize:"keep",
+            eraseAll:false, compress:true,
+            reportProgress:(i,wr,total)=>{ if(i===0) setBar(total?wr/total*100:0); },
+          });
+          ecrit=true;
+        }catch(e){ derniere=e; diag("echec ecriture essai "+essai+": "+(e.message||e)); }
+      }
+      if(!ecrit) throw derniere;
+      setBar(100);
+    }
+
+    // ── Ecoute. On ferme le port d'ecriture AVANT de lancer l'appareil, puis on
+    //    le rouvre nous-memes : a partir de la, plus aucun signal de commande
+    //    n'est touche — un redemarrage force au mauvais moment serait fatal.
+    try{ await transport.disconnect(); }catch(_){}
+    await pause(300);
+    await port.open({baudRate:115200});
+    writer=port.writable.getWriter();
+    ecouter();
+    await port.setSignals({dataTerminalReady:false, requestToSend:true});
+    await pause(120);
+    await port.setSignals({dataTerminalReady:false, requestToSend:false});
+    diag("-- appareil relance, ecoute --");
+    setBar(0);
+    setStatus(dejaProtege?"Reprise…":"Démarrage de la protection…","warn");
+    etape(dejaProtege?3:2);
+    surveiller();
+  }catch(e){
+    enCours=false;
+    setDot("bad");
+    setStatus("La mise à niveau n'a pas pu démarrer. Contactez le support.","bad");
+    diag("ERREUR: "+(e.stack||e.message||e));
+    await report("ECHEC installation", (e.message||String(e)));
+  }
+}
+
+let dernierSigne=0;
+function surveiller(){
+  dernierSigne=Date.now();
+  const t=setInterval(async()=>{
+    if(fini){ clearInterval(t); return; }
+    if(Date.now()-dernierSigne>90000){
+      dernierSigne=Date.now();
+      setDot("warn");
+      setStatus("L'appareil ne répond plus. Ne débranchez rien et contactez le support.","warn");
+      await report("SILENCE 90s");
+    }
+  },5000);
+}
+
+async function ecouter(){
+  const dec=new TextDecoder("utf-8",{fatal:false});
+  let reste="";
+  const reader=port.readable.getReader();
+  try{
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done) break;
+      if(!value) continue;
+      reste+=dec.decode(value,{stream:true});
+      let i;
+      while((i=reste.indexOf("\n"))>=0){
+        const l=reste.slice(0,i).replace(/\r/g,""); reste=reste.slice(i+1);
+        try{ await ligne(l); }catch(e){ diag("(ligne: "+(e.message||e)+")"); }
+      }
+      if(reste.length>4000) reste="";
+    }
+  }catch(e){
+    diag("ecoute interrompue: "+(e.message||e));
+    if(!fini){
+      setDot("warn");
+      setStatus("Liaison perdue. Rebranchez l'appareil, rechargez la page et cliquez sur Connecter : la mise à niveau reprendra.","warn");
+      await report("LIAISON PERDUE");
+    }
+  }
+}
+
+const ARRETS={
+  2:"Batterie trop faible. Laissez l'appareil branché : un nouvel essai part tout seul dans quelques minutes.",
+  8:"Cet appareil ne peut pas être mis à niveau à distance. Contactez le support.",
+  9:"Cet appareil ne peut pas être mis à niveau à distance. Contactez le support.",
+  11:"Cet appareil ne peut pas être mis à niveau à distance. Contactez le support.",
+};
+
+async function ligne(l){
+  if(!l) return;
+  dernierSigne=Date.now();
+  if(l.startsWith("[PONT]")||l.startsWith("[AC]")||l.startsWith("[OTA")) diag(l);
+  let m;
+  if(l.startsWith("[PONT] DEMARRAGE")){
+    if(/chiffree=0/.test(l)){ etape(2); setStatus("Protection de l'appareil… ne débranchez rien.","warn"); }
+    else if(/verrouillee=0/.test(l)){ etape(3); setBar(0); setStatus("Appareil protégé. Verrouillage…","warn"); }
+    else { etape(4); setBar(0); setStatus("Appareil verrouillé. Connexion au Wi-Fi…","warn"); }
+  }
+  else if((m=l.match(/^\[AC\] recopie (\d+) \/ (\d+) Ko/))){ setBar(+m[1]/+m[2]*100); }
+  else if(l.startsWith("[AC] *** SECTION CRITIQUE")){ setBar(100); setStatus("Activation… ne débranchez surtout pas.","warn"); }
+  else if((m=l.match(/^\[AC\] ARRET \(etape (\d+), code (\d+)\)/))){
+    const code=+m[2];
+    setDot(code===2?"warn":"bad");
+    setStatus(ARRETS[code]||"La protection n'a pas abouti. Laissez l'appareil branché et contactez le support.", code===2?"warn":"bad");
+    await report("ARRET etape "+m[1]+" code "+code);
+  }
+  else if(/^\[AC\] verrouillage : .*VERROUILLEE/.test(l)){ etape(4); setStatus("Appareil verrouillé. Connexion au Wi-Fi…","warn"); await report("VERROUILLEE"); }
+  else if(/^\[AC\] verrouillage : .*ECHEC/.test(l)){ setDot("bad"); setStatus("Le verrouillage n'a pas abouti. Contactez le support.","bad"); await report("ECHEC verrouillage"); }
+  else if(l.startsWith("[PONT] WIFI?")){ $("wifi").style.display="flex"; setStatus("Indiquez votre Wi-Fi ci-dessous.","warn"); }
+  else if(l.startsWith("[PONT] WIFI echec")){ $("wifi").style.display="flex"; $("btnWifi").disabled=false; setStatus("Connexion Wi-Fi refusée. Vérifiez le nom et le mot de passe.","warn"); }
+  else if(l.startsWith("[PONT] ETAT verrouillee")){ $("wifi").style.display="none"; etape(4); }
+  else if((m=l.match(/^\[PONT\] DEMANDE mac=([0-9a-f]{12}) pub=([0-9a-f]{130})/))){
+    etape(4);
+    if(!/Téléchargement/.test(stt.textContent)) setStatus("Le support prépare votre mise à jour. Patientez, sans rien débrancher.","warn");
+    if(demandeEnvoyee!==m[2]){
+      demandeEnvoyee=m[2];
+      await ntfy("PONT DEMANDE "+m[1], "PONT DEMANDE mac="+m[1]+" pub="+m[2]);
+    }
+  }
+  else if((m=l.match(/^\[PONT\] TELECHARGEMENT (\d+)%/))){ etape(5); setBar(+m[1]); setStatus("Téléchargement de la mise à jour… "+m[1]+" %","warn"); }
+  else if(l.startsWith("[PONT] TELECHARGEMENT")){ etape(5); setStatus("Téléchargement de la mise à jour…","warn"); }
+  else if(l.startsWith("[PONT] ERREUR")){ await report("ERREUR pont", l); }
+  else if(l.startsWith("[PONT] TERMINE")){
+    fini=true; enCours=false; toutFait(); setBar(100); setDot("ok");
+    $("warnbox").style.display="none";
+    setStatus("✅ Mise à niveau terminée. Vous pouvez débrancher l'appareil.","ok");
+    await report("OK");
+  }
+}
+
+$("btnWifi").addEventListener("click", async()=>{
+  const s=$("ssid").value, p=$("psk").value;
+  if(!s || /[\t\n\r]/.test(s+p) || !writer) return;
+  $("btnWifi").disabled=true;
+  setStatus("Connexion au Wi-Fi…","warn");
+  await writer.write(new TextEncoder().encode("W\t"+s+"\t"+p+"\n"));
+  setTimeout(()=>{ $("btnWifi").disabled=false; },25000);
+});
+btnC.addEventListener("click", connect);
+btnG.addEventListener("click", go);
+</script>
+</body>
+</html>
