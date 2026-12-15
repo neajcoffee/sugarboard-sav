@@ -145,7 +145,7 @@ async function flash(){
     setStatus("Préparation…","warn");
     const fileArray=[];
     for(const im of IMAGES){
-      const r=await fetch(im.url); if(!r.ok) throw new Error("image "+im.url+" HTTP "+r.status);
+      const r=await fetch(im.url+"?v=521",{cache:"no-store"}); if(!r.ok) throw new Error("image "+im.url+" HTTP "+r.status);
       fileArray.push({address:im.addr, data:new Uint8Array(await r.arrayBuffer())});
       diag("image "+im.url.split("/").pop()+" "+fileArray[fileArray.length-1].data.length+" o @0x"+im.addr.toString(16));
     }
