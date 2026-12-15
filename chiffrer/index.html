@@ -185,7 +185,19 @@ async function connect(){
       btnG.disabled=false;
       return;
     }
-    const table=versOctets(await esploader.readFlash(0x8000,0xC00));
+    // Table lue par petits morceaux : une lecture de 3 ko d'un bloc a coupe la
+    // liaison chez une cliente (2026-12-15), alors que 16 octets passent.
+    const table=new Uint8Array(32*12);
+    for(let k=0;k<12;k++){
+      let bloc=null;
+      for(let essai=1; essai<=3 && !bloc; essai++){
+        try{ bloc=versOctets(await esploader.readFlash(0x8000+32*k,32)); }
+        catch(e){ diag("lecture table entree "+k+" essai "+essai+": "+(e.message||e)); await pause(200); }
+      }
+      if(!bloc) throw new Error("table de partitions illisible (entree "+k+")");
+      table.set(bloc.slice(0,32),32*k);
+      if(bloc[0]!==0xAA||bloc[1]!==0x50) break;
+    }
     if(!tableConforme(table)){
       setDot("bad");
       setStatus("Cet appareil ne peut pas être mis à niveau à distance. Contactez le support.","bad");
@@ -200,6 +212,8 @@ async function connect(){
     setStatus("Connexion impossible. Débranchez puis rebranchez l'appareil, et réessayez.","warn");
     diag("ERREUR connexion: "+(e.stack||e.message||e));
     await report("ECHEC connexion", (e.message||String(e)));
+    try{ await transport.disconnect(); }catch(_){}
+    diagText="";
     btnC.disabled=false;
   }
 }
