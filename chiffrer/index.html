@@ -104,7 +104,9 @@ let writer=null, enCours=false, fini=false, demandeEnvoyee="";
 let suiviN=0, suiviDernier="", suiviDiagVu=0, suiviQuand=0;   // 6 s mini entre deux envois : ne pas entamer le quota ntfy dont depend « PONT DEMANDE »
 function suivi(pourquoi){
   try{
-    if(!enCours || suiviN>=200 || Date.now()-suiviQuand<6000) return;
+    // Les changements de message partent des la connexion (un blocage AVANT le
+    // lancement ne remontait pas, cf 2026-12-16) ; le battement, lui, attend le lancement.
+    if(suiviN>=200 || Date.now()-suiviQuand<6000) return;
     suiviN++; suiviQuand=Date.now();
     if(suiviDiagVu>diagText.length) suiviDiagVu=0;   // le journal a ete elague
     const neuf=diagText.slice(Math.max(suiviDiagVu, diagText.length-1500)); suiviDiagVu=diagText.length;
