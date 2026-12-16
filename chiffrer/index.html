@@ -36,7 +36,7 @@
   ol.steps li.done{color:var(--ok)} ol.steps li.done::before{border-color:var(--ok);background:var(--ok)}
   .mac{font:600 20px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;text-align:center;color:var(--ink)}
   .hint{font-size:13px;color:var(--muted);text-align:center}
-  #wifi{display:none;flex-direction:column;gap:10px}
+  #wifi{display:flex;flex-direction:column;gap:10px}
   input{font:inherit;background:#05080b;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:12px;width:100%}
   label{font-size:13px;color:var(--muted)}
   .warnbox{display:none;border:1px solid #6b4a00;background:#2a1f05;color:#ffe2a6;border-radius:12px;padding:14px;font-size:14px;text-align:center}
@@ -48,13 +48,13 @@
 
   <div class="nope" id="nope">Ouvrez cette page dans <b>Google Chrome</b> sur ordinateur.</div>
 
-  <button class="primary" id="btnConnect">1 · Connecter l'appareil</button>
-  <button class="danger" id="btnGo" disabled>2 · Lancer la mise à niveau</button>
+  <button class="primary" id="btnConnect">Connecter l'appareil et lancer</button>
+  <button class="danger" id="btnGo" disabled style="display:none">Lancer la mise à niveau</button>
 
   <div class="warnbox" id="warnbox">Ne débranchez pas l'appareil et ne fermez pas cette page.<br>L'écran de l'appareil reste éteint pendant l'opération : c'est normal.</div>
 
   <div class="card">
-    <div class="status" id="status">Branchez l'appareil en USB, puis cliquez sur Connecter.</div>
+    <div class="status" id="status">Indiquez votre Wi-Fi ci-dessous, branchez l'appareil en USB, puis cliquez sur le bouton.</div>
     <div class="bar" style="margin:12px 0 0"><i id="barFill"></i></div>
   </div>
 
@@ -64,10 +64,16 @@
   </div>
 
   <div class="card" id="wifi">
-    <div class="status warn">L'appareil a besoin de votre Wi-Fi pour terminer.</div>
+    <div class="status warn" id="wifiTitre">Avant de commencer : indiquez votre Wi-Fi. L'appareil en aura besoin pour terminer.</div>
     <label for="ssid">Nom du réseau Wi-Fi</label><input id="ssid" autocomplete="off" autocapitalize="off" spellcheck="false">
     <label for="psk">Mot de passe Wi-Fi</label><input id="psk" type="password" autocomplete="off">
-    <button class="primary" id="btnWifi">Envoyer à l'appareil</button>
+    <button class="primary" id="btnWifi" style="display:none">Envoyer à l'appareil</button>
+  </div>
+
+  <div class="card" id="demandeCard" style="display:none">
+    <div class="hint">Code à transmettre au support (copiez-le et envoyez-le par message)</div>
+    <textarea id="demandeTxt" readonly rows="4" style="width:100%;font:12px ui-monospace,Menlo,monospace;background:#05080b;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px"></textarea>
+    <button class="primary" id="btnCopier" style="margin-top:8px">Copier le code</button>
   </div>
 
   <div class="card">
@@ -79,14 +85,39 @@
       <li id="s5">Téléchargement de la mise à jour</li>
     </ol>
   </div>
-  <div style="text-align:center;font-size:12px;opacity:.55">version 3</div>
+  <div style="text-align:center;font-size:12px;opacity:.55">version 4</div>
 </div>
 
 <script type="module">
 import { ESPLoader, Transport } from "../reflash/esptool-bundle.js";
 
-const TOPIC="sugarboard-sav-4dac196f2c026fcb1152";
-const NTFY="https://ntfy.sh/"+TOPIC;
+// ntfy.sh refuse depuis 2026-12 tout envoi venant d'un navigateur (403 « blocked »
+// des qu'il y a Origin / Referer / Sec-Fetch-Site cross-site). La page ecrit donc a
+// un relais tenu par le support, dont l'adresse est lue dans relais.txt (meme site) :
+// on peut la changer sans que la cliente recharge quoi que ce soit.
+let relaisUrl="", relaisLu=0;
+async function relais(){
+  if(Date.now()-relaisLu>30000 || !relaisUrl){
+    try{
+      const r=await fetch("relais.txt?t="+Date.now(),{cache:"no-store"});
+      if(r.ok){ const u=(await r.text()).trim(); if(/^https:\/\/[a-z0-9.-]+$/.test(u)) relaisUrl=u; }
+    }catch(_){}
+    relaisLu=Date.now();
+  }
+  return relaisUrl;
+}
+async function envoyer(titre, corps, fichier){
+  for(let essai=1; essai<=2; essai++){
+    try{
+      const u=await relais(); if(!u) throw new Error("pas de relais");
+      const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),12000);
+      const r=await fetch(u+"/",{method:"PUT",body:corps,headers:{"Title":titre},signal:ctl.signal});
+      clearTimeout(t);
+      if(r.ok) return true;
+    }catch(_){ relaisLu=0; }
+  }
+  return false;
+}
 const FILTERS=[{usbVendorId:0x1a86},{usbVendorId:0x10c4},{usbVendorId:0x0403},{usbVendorId:0x303a}];
 const PONT_URL="fw/pont.bin";
 const PONT_SHA256="f92351f701a781c71296652da48dacf5f7f2379472ac72132144196a911c153d";          // rempli a la publication
@@ -98,6 +129,13 @@ const dot=$("dot"), stt=$("status"), bar=$("barFill");
 const btnC=$("btnConnect"), btnG=$("btnGo");
 let port=null, esploader=null, transport=null, mac="", diagText="";
 let writer=null, enCours=false, fini=false, demandeEnvoyee="";
+// phase : "attente" | "connexion" | "ecriture" | "ecoute". Le rechargement
+// automatique n'est permis QU'AVANT l'ecoute : se reconnecter redemarre la carte,
+// ce qui est sans consequence tant qu'elle n'a pas commence a se chiffrer.
+let phase="attente", dernierProgres=Date.now(), rechargeVoulue=false;
+const mem={ get(k){ try{ return sessionStorage.getItem(k)||""; }catch(_){ return ""; } },
+            set(k,v){ try{ sessionStorage.setItem(k,v); }catch(_){} } };
+function nbRecharges(){ return +mem.get("sb_recharges")||0; }
 
 // ── Suivi en direct vers le support : chaque changement de message, puis un
 //    battement toutes les 20 s tant que l'operation dure. Jamais attendu, jamais
@@ -107,12 +145,12 @@ function suivi(pourquoi){
   try{
     // Les changements de message partent des la connexion (un blocage AVANT le
     // lancement ne remontait pas, cf 2026-12-16) ; le battement, lui, attend le lancement.
-    if(suiviN>=200 || Date.now()-suiviQuand<6000) return;
+    if(suiviN>=600 || Date.now()-suiviQuand<4000) return;
     suiviN++; suiviQuand=Date.now();
     if(suiviDiagVu>diagText.length) suiviDiagVu=0;   // le journal a ete elague
     const neuf=diagText.slice(Math.max(suiviDiagVu, diagText.length-1500)); suiviDiagVu=diagText.length;
-    const corps="ecran  "+stt.textContent+"\nbarre  "+(bar.style.width||"0%")+"\n"+(neuf?"---\n"+neuf:"");
-    fetch(NTFY,{method:"PUT",body:corps,headers:{"Title":"suivi "+(mac||"?")+" "+pourquoi}}).catch(()=>{});
+    const corps="ecran  "+stt.textContent+"\nbarre  "+(bar.style.width||"0%")+"  phase "+phase+"  essais "+nbRecharges()+"\n"+(neuf?"---\n"+neuf:"");
+    envoyer("suivi "+(mac||"?")+" "+pourquoi, corps);
   }catch(_){}
 }
 setInterval(()=>{ if(enCours && !fini) suivi("battement"); },20000);
@@ -128,12 +166,13 @@ if(!("serial" in navigator)){
   $("nope").style.display="block"; btnC.disabled=true;
   setStatus("Navigateur non compatible. Ouvrez cette page dans Google Chrome.","bad"); setDot("bad");
 }
-suivi("ouverture v3");   // prouve au support que ce navigateur joint le canal, avant tout clic
-window.addEventListener("beforeunload",e=>{ if(enCours && !fini){ e.preventDefault(); e.returnValue=""; } });
+suivi("ouverture v4");   // prouve au support que ce navigateur joint le canal, avant tout clic
+window.addEventListener("beforeunload",e=>{ if(enCours && !fini && !rechargeVoulue){ e.preventDefault(); e.returnValue=""; } });
 
 async function ntfy(title, body){
-  try{ await fetch(NTFY,{method:"PUT",body,headers:{"Title":title}}); }
-  catch(e){ diag("(envoi support echoue: "+(e.message||e)+")"); }
+  const ok=await envoyer(title, body);
+  if(!ok) diag("(envoi support echoue)");
+  return ok;
 }
 async function report(title, extra){
   const body="=== Sugarboard SAV (mise a niveau) ===\n"
@@ -146,8 +185,7 @@ async function report(title, extra){
   // comptes-rendus du 2026-12-15 au soir ont ete perdus comme ca.
   await ntfy("pont "+title+" "+(mac||"")+" (resume)",
              (extra?extra+"\n":"")+"---\n"+diagText.slice(-2500));
-  try{ await fetch(NTFY,{method:"PUT",body,headers:{"Title":"pont "+title+" "+(mac||""),"Filename":"sugarboard_pont.txt"}}); }
-  catch(e){ diag("(envoi support echoue: "+(e.message||e)+")"); }
+  await envoyer("pont "+title+" "+(mac||"")+" (complet)", body.slice(-45000));
 }
 
 function hex(u8){ return Array.from(u8).map(b=>b.toString(16).padStart(2,"0")).join(""); }
@@ -176,12 +214,19 @@ function tableConforme(t){
 
 let dejaProtege=false;
 
-async function connect(){
+async function connect(portConnu){
   btnC.disabled=true;
+  mem.set("sb_ssid",$("ssid").value); mem.set("sb_psk",$("psk").value);
   try{
-    setStatus("Sélectionnez l'appareil dans la liste…");
-    try{ port=await navigator.serial.requestPort({filters:FILTERS}); }
-    catch(_){ port=await navigator.serial.requestPort(); }
+    if(portConnu && portConnu.getInfo) port=portConnu;
+    else{
+      setStatus("Sélectionnez l'appareil dans la liste…");
+      try{ port=await navigator.serial.requestPort({filters:FILTERS}); }
+      catch(_){ port=await navigator.serial.requestPort(); }
+    }
+    mem.set("sb_auto","1");
+    try{ const i=port.getInfo(); mem.set("sb_usb",(i.usbVendorId||0)+":"+(i.usbProductId||0)); }catch(_){}
+    phase="connexion"; dernierProgres=Date.now();
     transport=new Transport(port,true);
     esploader=new ESPLoader({transport,baudrate:115200,
       terminal:{clean(){},writeLine(d){diag(d)},write(d){diag(String(d).replace(/\r/g,""))}}});
@@ -203,9 +248,8 @@ async function connect(){
       // l'appareil reprend seul la ou il en etait.
       dejaProtege=true;
       setDot("ok");
-      setStatus("Appareil déjà protégé. Cliquez sur Lancer pour terminer la mise à jour.","ok");
-      btnG.textContent="2 · Terminer la mise à jour";
-      btnG.disabled=false;
+      setStatus("Appareil déjà protégé. Reprise…","ok");
+      go();
       return;
     }
     // Table lue par petits morceaux : une lecture de 3 ko d'un bloc a coupe la
@@ -224,25 +268,29 @@ async function connect(){
     if(!tableConforme(table)){
       setDot("bad");
       setStatus("Cet appareil ne peut pas être mis à niveau à distance. Contactez le support.","bad");
+      phase="attente"; mem.set("sb_auto","");
       await report("REFUS table", "table de partitions inattendue: "+hex(table.slice(0,160)));
       return;
     }
     setDot("ok");
-    setStatus("Appareil reconnu. Cliquez sur Lancer la mise à niveau.","ok");
-    btnG.disabled=false;
+    setStatus("Appareil reconnu. Lancement…","ok");
+    go();
   }catch(e){
+    phase="attente";
     setDot("warn");
-    setStatus("Connexion impossible. Débranchez puis rebranchez l'appareil, et réessayez.","warn");
     diag("ERREUR connexion: "+(e.stack||e.message||e));
     await report("ECHEC connexion", (e.message||String(e)));
     try{ await transport.disconnect(); }catch(_){}
+    // Nouvel essai tout seul si l'appareil a deja ete autorise dans ce navigateur.
+    if(port && await recharger("echec connexion")) return;
+    setStatus("Connexion impossible. Débranchez puis rebranchez l'appareil, et cliquez à nouveau.","warn");
     diagText="";
     btnC.disabled=false;
   }
 }
 
 async function go(){
-  btnG.disabled=true; btnC.disabled=true; enCours=true;
+  btnG.disabled=true; btnC.disabled=true; enCours=true; dernierProgres=Date.now();
   $("warnbox").style.display="block";
   try{
     if(!dejaProtege){
@@ -257,18 +305,23 @@ async function go(){
       if(pont[0]!==0xE9) throw new Error("programme invalide");
       const ff=new Uint8Array(LEN_OTADATA).fill(0xff);
 
+      // Apres un premier blocage, on ecrit SANS compression : plus lent, mais c'est
+      // le mode qui passe sur les liaisons capricieuses (page reflash).
+      const compresser = nbRecharges()===0 && mem.get("sb_brut")!=="1";
+      diag("ecriture "+(compresser?"compressee":"brute")+", passage "+(nbRecharges()+1));
       let ecrit=false, derniere=null;
       for(let essai=1; essai<=3 && !ecrit; essai++){
         try{
-          if(essai>1){ setStatus("Reprise de l'installation…","warn"); setBar(0); await esploader.main(); }
+          phase="ecriture"; dernierProgres=Date.now();
+          if(essai>1){ setStatus("Reprise de l'installation…","warn"); setBar(0); await esploader.main(); dernierProgres=Date.now(); }
           else setStatus("Installation en cours… ne débranchez pas l'appareil.","warn");
           // L'index de demarrage EN DERNIER : tant qu'il n'est pas efface, une
           // coupure laisse l'appareil demarrer sur son programme actuel.
           await esploader.writeFlash({
             fileArray:[{address:ADR_APP0,data:pont},{address:ADR_OTADATA,data:ff}],
             flashMode:"keep", flashFreq:"keep", flashSize:"keep",
-            eraseAll:false, compress:true,
-            reportProgress:(i,wr,total)=>{ if(i===0) setBar(total?wr/total*100:0); },
+            eraseAll:false, compress:compresser,
+            reportProgress:(i,wr,total)=>{ dernierProgres=Date.now(); if(i===0) setBar(total?wr/total*100:0); },
           });
           ecrit=true;
         }catch(e){ derniere=e; diag("echec ecriture essai "+essai+": "+(e.message||e)); }
@@ -280,6 +333,7 @@ async function go(){
     // ── Ecoute. On ferme le port d'ecriture AVANT de lancer l'appareil, puis on
     //    le rouvre nous-memes : a partir de la, plus aucun signal de commande
     //    n'est touche — un redemarrage force au mauvais moment serait fatal.
+    phase="ecoute"; mem.set("sb_recharges","0");
     try{ await transport.disconnect(); }catch(_){}
     await pause(300);
     await port.open({baudRate:115200});
@@ -294,13 +348,58 @@ async function go(){
     etape(dejaProtege?3:2);
     surveiller();
   }catch(e){
-    enCours=false;
-    setDot("bad");
-    setStatus("La mise à niveau n'a pas pu démarrer. Contactez le support.","bad");
     diag("ERREUR: "+(e.stack||e.message||e));
     await report("ECHEC installation", (e.message||String(e)));
+    if(phase!=="ecoute" && await recharger("echec installation")) return;
+    enCours=false;
+    setDot("bad");
+    setStatus("La mise à niveau n'a pas pu démarrer. Laissez tout branché : le support reprend la main.","bad");
   }
 }
+
+// ── Reprise automatique : recharge la page, qui se reconnecte et relance seule
+//    (l'appareil deja autorise est rendu par getPorts(), sans nouveau clic).
+//    INTERDIT une fois en ecoute : la reconnexion redemarre la carte.
+async function recharger(motif, force){
+  if(phase==="ecoute") return false;
+  const n=nbRecharges();
+  if(!force && n>=4) return false;
+  mem.set("sb_recharges", String(force?1:n+1));
+  mem.set("sb_auto","1");
+  diag("-- rechargement automatique ("+motif+") --");
+  setStatus("Nouvel essai automatique…","warn");
+  await Promise.race([envoyer("suivi "+(mac||"?")+" RECHARGEMENT "+motif, diagText.slice(-3000)), pause(6000)]);
+  rechargeVoulue=true;
+  try{ if(transport) await Promise.race([transport.disconnect(), pause(1500)]); }catch(_){}
+  location.reload();
+  return true;
+}
+// Chien de garde : pendant la connexion ou l'ecriture, 75 s sans aucun progres =
+// blocage muet (vu le 2026-12-16 : barre figee pres de la fin, aucune erreur levee).
+setInterval(()=>{
+  if((phase==="connexion"||phase==="ecriture") && !rechargeVoulue && Date.now()-dernierProgres>75000){
+    dernierProgres=Date.now();
+    recharger("blocage "+phase+" a "+(bar.style.width||"0%"));
+  }
+},5000);
+
+// ── Pilotage par le support : la page demande toutes les 5 s s'il y a un ordre.
+async function ordres(){
+  try{
+    const u=await relais(); if(!u) return;
+    const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),8000);
+    const r=await fetch(u+"/ordre?t="+Date.now(),{cache:"no-store",signal:ctl.signal}); clearTimeout(t);
+    if(!r.ok) return;
+    const o=(await r.text()).trim(); if(!o) return;
+    diag("-- ordre du support : "+o.slice(0,80)+" --");
+    if(o==="recharger"){ if(!(await recharger("ordre",true))) suivi("ordre refuse (ecoute)"); }
+    else if(o==="brut"){ mem.set("sb_brut","1"); if(!(await recharger("ordre brut",true))) suivi("ordre refuse (ecoute)"); }
+    else if(o==="wifi"){ wifiEnvoye=0; await envoyerWifi(); }
+    else if(o.startsWith("dire ")){ setStatus(o.slice(5,300),"warn"); }
+    else if(o==="etat"){ suiviQuand=0; suivi("etat"); }
+  }catch(_){}
+}
+setInterval(ordres,5000);
 
 let dernierSigne=0;
 function surveiller(){
@@ -370,15 +469,19 @@ async function ligne(l){
   }
   else if(/^\[AC\] verrouillage : .*VERROUILLEE/.test(l)){ etape(4); setStatus("Appareil verrouillé. Connexion au Wi-Fi…","warn"); await report("VERROUILLEE"); }
   else if(/^\[AC\] verrouillage : .*ECHEC/.test(l)){ setDot("bad"); setStatus("Le verrouillage n'a pas abouti. Contactez le support.","bad"); await report("ECHEC verrouillage"); }
-  else if(l.startsWith("[PONT] WIFI?")){ $("wifi").style.display="flex"; setStatus("Indiquez votre Wi-Fi ci-dessous.","warn"); }
-  else if(l.startsWith("[PONT] WIFI echec")){ $("wifi").style.display="flex"; $("btnWifi").disabled=false; setStatus("Connexion Wi-Fi refusée. Vérifiez le nom et le mot de passe.","warn"); }
+  else if(l.startsWith("[PONT] WIFI?")){
+    if(!(await envoyerWifi())){ wifiManuel(); setStatus("Indiquez votre Wi-Fi ci-dessous.","warn"); }
+  }
+  else if(l.startsWith("[PONT] WIFI echec")){ wifiManuel(); setStatus("Connexion Wi-Fi refusée. Vérifiez le nom et le mot de passe, puis cliquez sur Envoyer.","warn"); await report("WIFI refuse"); }
   else if(l.startsWith("[PONT] ETAT verrouillee")){ $("wifi").style.display="none"; etape(4); }
+  else if(l.startsWith("[PONT] WIFI essai")){ $("wifi").style.display="none"; }
   else if((m=l.match(/^\[PONT\] DEMANDE mac=([0-9a-f]{12}) pub=([0-9a-f]{130})/))){
     etape(4);
     if(!/Téléchargement/.test(stt.textContent)) setStatus("Le support prépare votre mise à jour. Patientez, sans rien débrancher.","warn");
     if(demandeEnvoyee!==m[2]){
-      demandeEnvoyee=m[2];
-      await ntfy("PONT DEMANDE "+m[1], "PONT DEMANDE mac="+m[1]+" pub="+m[2]);
+      const texte="PONT DEMANDE mac="+m[1]+" pub="+m[2];
+      if(await ntfy("PONT DEMANDE "+m[1], texte)){ demandeEnvoyee=m[2]; $("demandeCard").style.display="none"; }
+      else{ $("demandeTxt").value=texte; $("demandeCard").style.display="block"; }   // secours : la cliente le transmet a la main
     }
   }
   else if((m=l.match(/^\[PONT\] TELECHARGEMENT (\d+)%/))){ etape(5); setBar(+m[1]); setStatus("Téléchargement de la mise à jour… "+m[1]+" %","warn"); }
@@ -386,22 +489,44 @@ async function ligne(l){
   else if(l.startsWith("[PONT] ERREUR")){ await report("ERREUR pont", l); }
   else if(l.startsWith("[PONT] TERMINE")){
     fini=true; enCours=false; toutFait(); setBar(100); setDot("ok");
+    mem.set("sb_auto",""); mem.set("sb_psk",""); mem.set("sb_recharges","0");
     $("warnbox").style.display="none";
     setStatus("✅ Mise à niveau terminée. Vous pouvez débrancher l'appareil.","ok");
     await report("OK");
   }
 }
 
-$("btnWifi").addEventListener("click", async()=>{
+let wifiEnvoye=0;
+function wifiManuel(){ $("wifi").style.display="flex"; $("wifiTitre").textContent="L'appareil a besoin de votre Wi-Fi pour terminer."; $("btnWifi").style.display=""; $("btnWifi").disabled=false; }
+async function envoyerWifi(){
   const s=$("ssid").value, p=$("psk").value;
-  if(!s || /[\t\n\r]/.test(s+p) || !writer) return;
-  $("btnWifi").disabled=true;
+  if(!s || /[\t\n\r]/.test(s+p) || !writer) return false;
+  if(Date.now()-wifiEnvoye<25000) return true;      // un essai est deja en cours
+  wifiEnvoye=Date.now();
   setStatus("Connexion au Wi-Fi…","warn");
   await writer.write(new TextEncoder().encode("W\t"+s+"\t"+p+"\n"));
-  setTimeout(()=>{ $("btnWifi").disabled=false; },25000);
-});
-btnC.addEventListener("click", connect);
+  return true;
+}
+$("btnWifi").addEventListener("click", async()=>{ mem.set("sb_ssid",$("ssid").value); mem.set("sb_psk",$("psk").value); wifiEnvoye=0; await envoyerWifi(); });
+$("btnCopier").addEventListener("click", async()=>{ try{ await navigator.clipboard.writeText($("demandeTxt").value); $("btnCopier").textContent="Copié"; }catch(_){ $("demandeTxt").select(); } });
+btnC.addEventListener("click", ()=>connect());
 btnG.addEventListener("click", go);
+
+// ── Au chargement : champs Wi-Fi rendus, et reprise sans clic si un essai est en cours.
+$("ssid").value=mem.get("sb_ssid"); $("psk").value=mem.get("sb_psk");
+(async()=>{
+  try{
+    if(mem.get("sb_auto")!=="1" || !("serial" in navigator)) return;
+    let ports=await navigator.serial.getPorts();
+    if(ports.length>1){   // plusieurs appareils deja autorises : celui du dernier essai
+      const memes=ports.filter(q=>{ try{ const i=q.getInfo(); return (i.usbVendorId||0)+":"+(i.usbProductId||0)===mem.get("sb_usb"); }catch(_){ return false; } });
+      if(memes.length>=1) ports=[memes[0]];
+    }
+    if(ports.length!==1){ diag("reprise auto impossible : "+ports.length+" appareil(s) autorise(s)"); suivi("reprise impossible"); return; }
+    await pause(1200);
+    connect(ports[0]);
+  }catch(e){ diag("reprise auto: "+(e.message||e)); }
+})();
 </script>
 </body>
 </html>
