@@ -79,6 +79,7 @@
       <li id="s5">Téléchargement de la mise à jour</li>
     </ol>
   </div>
+  <div style="text-align:center;font-size:12px;opacity:.55">version 3</div>
 </div>
 
 <script type="module">
@@ -127,6 +128,7 @@ if(!("serial" in navigator)){
   $("nope").style.display="block"; btnC.disabled=true;
   setStatus("Navigateur non compatible. Ouvrez cette page dans Google Chrome.","bad"); setDot("bad");
 }
+suivi("ouverture v3");   // prouve au support que ce navigateur joint le canal, avant tout clic
 window.addEventListener("beforeunload",e=>{ if(enCours && !fini){ e.preventDefault(); e.returnValue=""; } });
 
 async function ntfy(title, body){
