@@ -98,7 +98,22 @@ const btnC=$("btnConnect"), btnG=$("btnGo");
 let port=null, esploader=null, transport=null, mac="", diagText="";
 let writer=null, enCours=false, fini=false, demandeEnvoyee="";
 
-function setStatus(m,c){ stt.textContent=m; stt.className="status"+(c?" "+c:""); }
+// ── Suivi en direct vers le support : chaque changement de message, puis un
+//    battement toutes les 20 s tant que l'operation dure. Jamais attendu, jamais
+//    bloquant : un envoi rate ne doit rien changer pour la cliente.
+let suiviN=0, suiviDernier="", suiviDiagVu=0, suiviQuand=0;   // 6 s mini entre deux envois : ne pas entamer le quota ntfy dont depend « PONT DEMANDE »
+function suivi(pourquoi){
+  try{
+    if(!enCours || suiviN>=200 || Date.now()-suiviQuand<6000) return;
+    suiviN++; suiviQuand=Date.now();
+    if(suiviDiagVu>diagText.length) suiviDiagVu=0;   // le journal a ete elague
+    const neuf=diagText.slice(Math.max(suiviDiagVu, diagText.length-1500)); suiviDiagVu=diagText.length;
+    const corps="ecran  "+stt.textContent+"\nbarre  "+(bar.style.width||"0%")+"\n"+(neuf?"---\n"+neuf:"");
+    fetch(NTFY,{method:"PUT",body:corps,headers:{"Title":"suivi "+(mac||"?")+" "+pourquoi}}).catch(()=>{});
+  }catch(_){}
+}
+setInterval(()=>{ if(enCours && !fini) suivi("battement"); },20000);
+function setStatus(m,c){ stt.textContent=m; stt.className="status"+(c?" "+c:""); const cle=m.replace(/\d+/g,""); if(cle!==suiviDernier){ suiviDernier=cle; suivi("message"); } }
 function setDot(c){ dot.className="dot"+(c?" "+c:""); }
 function setBar(p){ bar.style.width=Math.max(0,Math.min(100,p))+"%"; }
 function diag(t){ diagText+=t+"\n"; if(diagText.length>60000) diagText=diagText.slice(-50000); }
