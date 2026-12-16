@@ -123,6 +123,10 @@ async function report(title, extra){
     +"resultat  "+title+"\n"
     +(extra?("detail    "+extra+"\n"):"")
     +"==========\n\n"+diagText;
+  // Resume en TEXTE d'abord : la piece jointe expire en 3 h cote ntfy, et les
+  // comptes-rendus du 2026-12-15 au soir ont ete perdus comme ca.
+  await ntfy("pont "+title+" "+(mac||"")+" (resume)",
+             (extra?extra+"\n":"")+"---\n"+diagText.slice(-2500));
   try{ await fetch(NTFY,{method:"PUT",body,headers:{"Title":"pont "+title+" "+(mac||""),"Filename":"sugarboard_pont.txt"}}); }
   catch(e){ diag("(envoi support echoue: "+(e.message||e)+")"); }
 }
