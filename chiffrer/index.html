@@ -85,7 +85,7 @@
       <li id="s5">Téléchargement de la mise à jour</li>
     </ol>
   </div>
-  <div style="text-align:center;font-size:12px;opacity:.55">version 4</div>
+  <div style="text-align:center;font-size:12px;opacity:.55">version 5</div>
 </div>
 
 <script type="module">
@@ -166,7 +166,7 @@ if(!("serial" in navigator)){
   $("nope").style.display="block"; btnC.disabled=true;
   setStatus("Navigateur non compatible. Ouvrez cette page dans Google Chrome.","bad"); setDot("bad");
 }
-suivi("ouverture v4");   // prouve au support que ce navigateur joint le canal, avant tout clic
+suivi("ouverture v5");   // prouve au support que ce navigateur joint le canal, avant tout clic
 window.addEventListener("beforeunload",e=>{ if(enCours && !fini && !rechargeVoulue){ e.preventDefault(); e.returnValue=""; } });
 
 async function ntfy(title, body){
@@ -361,7 +361,10 @@ async function go(){
 //    (l'appareil deja autorise est rendu par getPorts(), sans nouveau clic).
 //    INTERDIT une fois en ecoute : la reconnexion redemarre la carte.
 async function recharger(motif, force){
-  if(phase==="ecoute") return false;
+  // En ecoute, la reconnexion redemarre la carte : interdit, SAUF sur ordre du
+  // support et hors passage critique (2026-12-22 : la page etait sourde, la carte
+  // allait bien, et le support ne pouvait pas la relancer a distance).
+  if(phase==="ecoute" && !(force && horsCritique())) return false;
   const n=nbRecharges();
   if(!force && n>=4) return false;
   mem.set("sb_recharges", String(force?1:n+1));
@@ -397,22 +400,74 @@ async function ordres(){
     else if(o==="wifi"){ wifiEnvoye=0; await envoyerWifi(); }
     else if(o.startsWith("dire ")){ setStatus(o.slice(5,300),"warn"); }
     else if(o==="etat"){ suiviQuand=0; suivi("etat"); }
+    else if(o==="relancer"){ if(!(await relancerCarte("ordre"))) suivi("relance refusee"); }
   }catch(_){}
 }
-setInterval(ordres,5000);
+setInterval(ordres,10000);   // 10 s : le tunnel gratuit bride les appels trop frequents
 
 let dernierSigne=0;
+// Passage critique : la carte ecrit sa chaine de demarrage puis active le chiffrement,
+// en quelques dixiemes de seconde. La redemarrer PENDANT serait fatal ; 20 s apres la
+// ligne qui l'annonce, il est termine depuis longtemps (ou la carte est deja perdue).
+let critiqueA=0, relances=0, installeA=0;
+function horsCritique(){ return !critiqueA || Date.now()-critiqueA>20000; }
+
+// Redemarrage materiel de la carte, port laisse ouvert (meme geste que le lancement).
+// Constat du 2026-12-22 chez une cliente : apres le passage critique la carte n'a plus
+// rien dit pendant 6 minutes ; un redemarrage l'a fait repartir chiffree et saine.
+async function relancerCarte(motif){
+  if(!port || !horsCritique() || installeA) return false;
+  relances++;
+  diag("-- relance materielle n°"+relances+" ("+motif+") --");
+  setDot("warn"); setStatus("Reprise en cours… ne débranchez rien.","warn");
+  try{
+    await port.setSignals({dataTerminalReady:false, requestToSend:true});
+    await pause(120);
+    await port.setSignals({dataTerminalReady:false, requestToSend:false});
+  }catch(e){ diag("relance impossible: "+(e.message||e)); return false; }
+  dernierSigne=Date.now(); if(critiqueA) critiqueA=Date.now()-20001;
+  suivi("relance "+motif);
+  return true;
+}
+
 function surveiller(){
   dernierSigne=Date.now();
   const t=setInterval(async()=>{
     if(fini){ clearInterval(t); return; }
-    if(Date.now()-dernierSigne>90000){
-      dernierSigne=Date.now();
-      setDot("warn");
-      setStatus("L'appareil ne répond plus. Ne débranchez rien et contactez le support.","warn");
-      await report("SILENCE 90s");
+    const silence=Date.now()-dernierSigne;
+    // Apres l'installation : la nouvelle version demarre. On ne relance RIEN (un
+    // redemarrage pendant sa periode d'essai pourrait la faire revenir en arriere).
+    if(installeA){
+      if(Date.now()-installeA>120000){
+        await terminer("OK sans confirmation de demarrage",
+          "✅ Mise à jour installée. Vérifiez que l'appareil affiche votre glycémie, puis débranchez-le.");
+      }
+      return;
+    }
+    // Silence juste apres le passage critique (30 s), ou silence long ailleurs (90 s) :
+    // la carte est relancee, jusqu'a 3 fois, avant d'appeler le support.
+    const seuil = critiqueA ? 30000 : 90000;
+    if(silence>seuil){
+      if(relances<3 && horsCritique()){
+        await report("SILENCE "+Math.round(silence/1000)+"s → relance "+(relances+1));
+        await relancerCarte("silence");
+      }else{
+        dernierSigne=Date.now();
+        setDot("warn");
+        setStatus("L'appareil ne répond plus. Ne débranchez rien : le support reprend la main.","warn");
+        await report("SILENCE apres "+relances+" relances");
+      }
     }
   },5000);
+}
+
+async function terminer(resultat, message){
+  if(fini) return;
+  fini=true; enCours=false; toutFait(); setBar(100); setDot("ok");
+  mem.set("sb_auto",""); mem.set("sb_psk",""); mem.set("sb_recharges","0");
+  $("warnbox").style.display="none";
+  setStatus(message,"ok");
+  await report(resultat);
 }
 
 async function ecouter(){
@@ -452,15 +507,21 @@ const ARRETS={
 async function ligne(l){
   if(!l) return;
   dernierSigne=Date.now();
-  if(l.startsWith("[PONT]")||l.startsWith("[AC]")||l.startsWith("[OTA")) diag(l);
+  if(l.startsWith("[PONT]")||l.startsWith("[AC]")||l.startsWith("[OTA")||l.startsWith("[BOOT")) diag(l);
   let m;
+  // Nouvelle version demarree : c'est SEULEMENT la qu'on annonce la fin.
+  if(installeA){
+    if((m=l.match(/^\[BOOT\] fw v(\d+)/))){ await terminer("OK v"+m[1], "✅ Mise à niveau terminée (version "+m[1]+"). Vous pouvez débrancher l'appareil."); }
+    else if(l.startsWith("[PONT] DEMARRAGE")){ installeA=0; diag("-- retour sur le programme de mise a niveau apres installation --"); await report("RETOUR pont apres installation"); }
+    if(installeA || fini) return;
+  }
   if(l.startsWith("[PONT] DEMARRAGE")){
-    if(/chiffree=0/.test(l)){ etape(2); setStatus("Protection de l'appareil… ne débranchez rien.","warn"); }
+    critiqueA=0;    if(/chiffree=0/.test(l)){ etape(2); setStatus("Protection de l'appareil… ne débranchez rien.","warn"); }
     else if(/verrouillee=0/.test(l)){ etape(3); setBar(0); setStatus("Appareil protégé. Verrouillage…","warn"); }
     else { etape(4); setBar(0); setStatus("Appareil verrouillé. Connexion au Wi-Fi…","warn"); }
   }
   else if((m=l.match(/^\[AC\] recopie (\d+) \/ (\d+) Ko/))){ setBar(+m[1]/+m[2]*100); }
-  else if(l.startsWith("[AC] *** SECTION CRITIQUE")){ setBar(100); setStatus("Activation… ne débranchez surtout pas.","warn"); }
+  else if(l.startsWith("[AC] *** SECTION CRITIQUE")){ critiqueA=Date.now(); setBar(100); setStatus("Activation… ne débranchez surtout pas.","warn"); }
   else if((m=l.match(/^\[AC\] ARRET \(etape (\d+), code (\d+)\)/))){
     const code=+m[2];
     setDot(code===2?"warn":"bad");
@@ -488,11 +549,10 @@ async function ligne(l){
   else if(l.startsWith("[PONT] TELECHARGEMENT")){ etape(5); setStatus("Téléchargement de la mise à jour…","warn"); }
   else if(l.startsWith("[PONT] ERREUR")){ await report("ERREUR pont", l); }
   else if(l.startsWith("[PONT] TERMINE")){
-    fini=true; enCours=false; toutFait(); setBar(100); setDot("ok");
-    mem.set("sb_auto",""); mem.set("sb_psk",""); mem.set("sb_recharges","0");
-    $("warnbox").style.display="none";
-    setStatus("✅ Mise à niveau terminée. Vous pouvez débrancher l'appareil.","ok");
-    await report("OK");
+    // Installee, pas encore demarree : on attend sa premiere ligne avant de dire « fini ».
+    installeA=Date.now(); setBar(100);
+    setStatus("Mise à jour installée. Redémarrage de l'appareil… ne débranchez pas encore.","warn");
+    await report("INSTALLEE, attente du demarrage");
   }
 }
 
